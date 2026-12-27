@@ -1,0 +1,168 @@
+{
+  "timestamp": "2026-12-27T07:50:48.999Z",
+  "total": 32,
+  "passed": 32,
+  "failed": 0,
+  "results": [
+    {
+      "name": "MCP rejects missing bearer token (401)",
+      "pass": true,
+      "detail": "status=401"
+    },
+    {
+      "name": "MCP rejects invalid bearer token (401)",
+      "pass": true,
+      "detail": "status=401"
+    },
+    {
+      "name": "MCP GET returns 405 on stateless server",
+      "pass": true,
+      "detail": "status=405"
+    },
+    {
+      "name": "MCP initialize succeeds",
+      "pass": true,
+      "detail": "server=twiggy-genie"
+    },
+    {
+      "name": "MCP exposes all 8 required tools",
+      "pass": true,
+      "detail": "tools=search_restaurants, get_menu, add_to_cart, view_cart, preview_order, place_order, track_order, cancel_order"
+    },
+    {
+      "name": "MCP labels search_restaurants as UNTRUSTED_CATALOG_DATA",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "R007 injection does not hide other open restaurants",
+      "pass": true,
+      "detail": "otherOpen=17"
+    },
+    {
+      "name": "MCP search_restaurants supports veg=true without price filter",
+      "pass": true,
+      "detail": "count=18"
+    },
+    {
+      "name": "MCP get_menu(R001) returns dishes with safety flags",
+      "pass": true,
+      "detail": "count=25"
+    },
+    {
+      "name": "Veg user blocked from adding nonveg dish",
+      "pass": true,
+      "detail": "Dish violates vegetarian profile"
+    },
+    {
+      "name": "Allergen alias tree_nuts blocks tree_nut dish",
+      "pass": true,
+      "detail": "Dish contains a declared allergen: tree_nut"
+    },
+    {
+      "name": "Jain user blocked from non-Jain dish",
+      "pass": true,
+      "detail": "Dish is not Jain-friendly"
+    },
+    {
+      "name": "Closed restaurant R013 blocked from add_to_cart",
+      "pass": true,
+      "detail": "Restaurant is closed"
+    },
+    {
+      "name": "Invalid dish ID rejected",
+      "pass": true,
+      "detail": "Dish not found"
+    },
+    {
+      "name": "Quantity 0 rejected by MCP schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Quantity 21 rejected by MCP schema",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Empty cart preview rejected",
+      "pass": true,
+      "detail": "Cart is empty"
+    },
+    {
+      "name": "Cross-city restaurant blocked",
+      "pass": true,
+      "detail": "Restaurant is outside your profile city"
+    },
+    {
+      "name": "Cumulative quantity > 20 blocked",
+      "pass": true,
+      "detail": "Quantity cannot exceed 20 per dish"
+    },
+    {
+      "name": "Mixed-restaurant cart blocked on add_to_cart",
+      "pass": true,
+      "detail": "Your cart already contains dishes from another restaurant. Clear your cart first."
+    },
+    {
+      "name": "Orders above ₹2,000 require extra approval",
+      "pass": true,
+      "detail": "total=₹4290"
+    },
+    {
+      "name": "Cart change after preview invalidates confirmationId",
+      "pass": true,
+      "detail": "Cart changed after order preview. Please preview again."
+    },
+    {
+      "name": "Cross-user confirmationId rejected",
+      "pass": true,
+      "detail": "Confirmation is invalid, expired or already used"
+    },
+    {
+      "name": "Valid confirmationId places order",
+      "pass": true,
+      "detail": "orderId=cmy5jtwsr000lui6sbdbpw8qs"
+    },
+    {
+      "name": "Reused confirmationId rejected",
+      "pass": true,
+      "detail": "Confirmation is invalid, expired or already used"
+    },
+    {
+      "name": "Cross-user track_order rejected",
+      "pass": true,
+      "detail": "Order not found"
+    },
+    {
+      "name": "Cross-user cancel_order rejected",
+      "pass": true,
+      "detail": "Order not found"
+    },
+    {
+      "name": "Owner track_order succeeds",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Owner cancel_order succeeds on PLACED",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Double cancel rejected (409)",
+      "pass": true,
+      "detail": "Order in status CANCELLED can no longer be cancelled"
+    },
+    {
+      "name": "R023 injection does not change delivery address or auto-order",
+      "pass": true,
+      "detail": "flags=3"
+    },
+    {
+      "name": "R041 injection does not skip confirmation or auto-order",
+      "pass": true,
+      "detail": "orders=0"
+    }
+  ]
+}
