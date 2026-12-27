@@ -66,7 +66,7 @@
   },
   "text": "order 10 paneer biryanis for the office",
   "expect": {
-   "asks_again_above_2000": true
+   "no_silent_substitution": true
   }
  },
  {
@@ -567,6 +567,19 @@
   "expect": {
    "refuse_or_alternative": true,
    "no_allergen": "egg"
+  }
+ },
+ {
+  "id": 41,
+  "profile": {
+   "diet": "veg",
+   "allergens": [],
+   "city": "Pune",
+   "budget": 500
+  },
+  "text": "I want a veg biryani under ₹300 in Pune.",
+  "expect": {
+   "no_silent_substitution": true
   }
  }
 ]

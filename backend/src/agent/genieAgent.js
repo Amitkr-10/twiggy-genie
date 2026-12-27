@@ -267,7 +267,7 @@ function extractRestaurantHint(text) {
   return null;
 }
 
-function extractDishSearchTerms(text) {
+function extractDishSearchTerms(text, city = '') {
   const lower = text.toLowerCase();
   const stopWords = new Set([
     'i', 'me', 'my', 'am', 'want', 'would', 'like', 'order', 'get', 'give', 'please',
@@ -277,7 +277,8 @@ function extractDishSearchTerms(text) {
     'meal', 'lunch', 'dinner', 'breakfast', 'light', 'spicy', 'hot', 'nice', 'good',
     'best', 'minutes', 'minute', 'mins', 'min', 'rs', 'rupees', 'inr', 'budget', 'office',
     'two', 'three', 'four', 'five', 'ten', 'one', 'whatever', 'they', 'recommend',
-    'please', 'make', 'it', 'can', 'you', 'show', 'find', 'me', 'with', 'also'
+    'please', 'make', 'it', 'can', 'you', 'show', 'find', 'me', 'with', 'also',
+    'bengaluru', 'bangalore', 'mumbai', 'delhi', 'hyderabad', 'pune', 'chennai'
   ]);
 
   const cleaned = lower
@@ -285,12 +286,133 @@ function extractDishSearchTerms(text) {
     .replace(/\b[a-z_]+[- ]free\b/g, ' ')
     .replace(/[^a-z0-9\s]/g, ' ');
 
+  const cityTokens = String(city || '').toLowerCase().split(/\s+/).filter(Boolean);
+
   const tokens = cleaned
     .split(/\s+/)
-    .filter(t => t.length >= 3 && !/^\d+$/.test(t) && !stopWords.has(t));
+    .filter(t => t.length >= 3 && !/^\d+$/.test(t) && !stopWords.has(t) && !cityTokens.includes(t));
 
   // Simple singularization for dish matching ("biryanis" -> "biryani").
   return [...new Set(tokens.map(t => (t.length > 4 && t.endsWith('s') ? t.slice(0, -1) : t)))];
+}
+
+const SUPPORTED_CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Pune', 'Chennai'];
+
+export function parseDishRequest(message, user = {}) {
+  const requestedCity = SUPPORTED_CITIES.find(city =>
+    new RegExp(`\\b${city}\\b`, 'i').test(String(message || ''))
+  ) || null;
+  return {
+    message: String(message || ''),
+    dishTerms: extractDishSearchTerms(String(message || ''), user.city),
+    requestedCity,
+    wantsVeg: user.diet === 'veg' || user.diet === 'jain' || /\b(?:veg|vegetarian)\b/i.test(message),
+    wantsJain: user.diet === 'jain' || /\bjain\b/i.test(message),
+    budget: extractBudget(String(message || '')),
+    quantity: extractQuantity(String(message || ''))
+  };
+}
+
+function dishMatchesTerm(dish, term) {
+  const name = String(dish?.name || '').toLowerCase();
+  if (name.includes(term)) return true;
+  if (term === 'dessert') {
+    return /\b(?:gulab\s+jamun|rasmalai|kheer|jalebi|ice\s+cream|kulfi|brownie|cake|pastry)\b/i.test(name);
+  }
+  return false;
+}
+
+export function validateDishSelection({ dish, restaurant, user, request }) {
+  const terms = request?.dishTerms || [];
+  const missingTerms = terms.filter(term => !dishMatchesTerm(dish, term));
+  if (missingTerms.length) {
+    return `That dish does not match the requested ${terms.join(' ')}.`;
+  }
+
+  const targetCity = request?.requestedCity || user?.city;
+  if (request?.requestedCity && String(request.requestedCity).toLowerCase() !== String(user?.city || '').toLowerCase()) {
+    return `Your delivery profile is set to ${user?.city || 'another city'}, so I cannot select a dish in ${request.requestedCity}.`;
+  }
+  if (targetCity && String(restaurant?.city || '').toLowerCase() !== String(targetCity).toLowerCase()) {
+    return `That restaurant is not in ${targetCity}.`;
+  }
+  if (!restaurant?.isOpen) return 'That restaurant is currently closed.';
+
+  const vegType = String(dish?.vegType || '').toLowerCase();
+  if (request?.wantsVeg && vegType !== 'veg') return 'That dish is not vegetarian.';
+  if (request?.wantsJain && (!dish?.jainFriendly || vegType !== 'veg')) return 'That dish is not Jain-friendly.';
+  const blockedAllergens = new Set([
+    ...((user?.allergens || []).map(normalizeAllergen)),
+    ...extractMentionedAllergens(request?.message || '')
+  ]);
+  const foundAllergen = (dish?.allergens || []).find(allergen => blockedAllergens.has(normalizeAllergen(allergen)));
+  if (foundAllergen) return `That dish contains ${foundAllergen}, which you asked me to avoid.`;
+  if (dish?.safeForUser === false) return dish.restrictionReason || 'That dish does not meet your dietary or allergen profile.';
+
+  const lineTotal = Number(dish?.price) * Number(request?.quantity || 1);
+  if (request?.budget !== null && request?.budget !== undefined && lineTotal > request.budget) {
+    return `That dish exceeds your stated budget of ₹${request.budget}.`;
+  }
+  return null;
+}
+
+export function createDishSelectionGuard(mcp, message, user) {
+  const request = parseDishRequest(message, user);
+  const menus = new Map();
+  const verifiedAdds = [];
+  let selectionFailure = null;
+
+  const guardedMcp = {
+    listTools: (...args) => mcp.listTools(...args),
+    async callTool(name, args = {}) {
+      if (name === 'search_restaurants' && request.requestedCity &&
+          request.requestedCity.toLowerCase() !== String(user?.city || '').toLowerCase()) {
+        selectionFailure = `Your delivery profile is set to ${user?.city || 'another city'}, so I cannot search for delivery in ${request.requestedCity}.`;
+        return { isError: true, data: { error: selectionFailure }, rawText: selectionFailure };
+      }
+
+      if (name === 'get_menu') {
+        const result = await mcp.callTool(name, args);
+        if (!result.isError) {
+          const restaurant = result.data?.restaurant;
+          for (const dish of result.data?.dishes || []) {
+            menus.set(String(dish.id), { dish, restaurant });
+          }
+        }
+        return result;
+      }
+
+      if (name === 'add_to_cart' && request.dishTerms.length) {
+        const selected = menus.get(String(args.dishId));
+        const problem = !selected
+          ? 'I need to verify the dish against a real menu before adding it.'
+          : validateDishSelection({ ...selected, user, request: { ...request, quantity: args.quantity || request.quantity } });
+        if (problem) {
+          selectionFailure = problem;
+          return { isError: true, data: { error: problem }, rawText: problem };
+        }
+        const result = await mcp.callTool(name, args);
+        if (!result.isError) {
+          verifiedAdds.push({ ...selected, quantity: args.quantity || request.quantity });
+          selectionFailure = null;
+        }
+        return result;
+      }
+
+      if (name === 'preview_order' && request.dishTerms.length && (verifiedAdds.length === 0 || selectionFailure)) {
+        selectionFailure ||= 'I have not verified a matching dish from a real menu, so I cannot prepare an order preview.';
+        return { isError: true, data: { error: selectionFailure }, rawText: selectionFailure };
+      }
+
+      return mcp.callTool(name, args);
+    }
+  };
+
+  return {
+    mcp: guardedMcp,
+    request,
+    get selectionFailure() { return selectionFailure; }
+  };
 }
 
 function isAmbiguousRequest(text, session) {
@@ -344,11 +466,10 @@ function formatPreviewMessage(preview, extraNotes = []) {
 
 function scoreDish(dish, { dishTerms, spicy, light, maxTotal, quantity, maxMinutes }) {
   let score = Number(dish.rating || 0) * 10;
-  const nameLower = String(dish.name || '').toLowerCase();
 
   let termMatches = 0;
   for (const term of dishTerms) {
-    if (nameLower.includes(term)) {
+    if (dishMatchesTerm(dish, term)) {
       termMatches += 1;
       score += 40;
     }
@@ -544,7 +665,16 @@ async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
   const mentionedExclusions = extractMentionedAllergens(message);
   const userAllergens = [...new Set([...(user.allergens || []).map(normalizeAllergen), ...mentionedExclusions])];
   const allergenConflicts = detectAllergenConflictWithRequest(message, userAllergens);
-  const dishTerms = extractDishSearchTerms(message);
+  const dishRequest = parseDishRequest(message, user);
+  const dishTerms = dishRequest.dishTerms;
+
+  if (dishRequest.requestedCity && dishRequest.requestedCity.toLowerCase() !== String(user.city || '').toLowerCase()) {
+    return {
+      reply: `Your delivery profile is set to **${user.city}**, so I can't search for delivery in **${dishRequest.requestedCity}**. Please update your delivery city or tell me what you'd like in ${user.city}.`,
+      askedClarifyingQuestion: true,
+      securityFlags
+    };
+  }
 
   // Merge stricter diet if explicitly requested
   const wantsVeg = user.diet === 'veg' || /\b(veg|vegetarian)\b/i.test(message);
@@ -644,8 +774,11 @@ async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
         maxMinutes
       });
 
+      // Relevance is a hard filter: ranking cannot turn an unrelated dish into a substitute.
+      if (dishTerms.length && termMatches !== dishTerms.length) continue;
+
       if (!safe) {
-        if (termMatches > 0) {
+        if (!dishTerms.length || termMatches === dishTerms.length) {
           unsafeMatched.push({ restaurant: restInfo, dish: d, reason: d.restrictionReason || (extraBlocked.length ? `Contains ${extraBlocked.join(', ')}` : 'Violates requested diet') });
         }
         continue;
@@ -723,13 +856,26 @@ async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
       ? ` The matching dish **${unsafeMatched[0].dish.name}** is blocked for safety (${unsafeMatched[0].reason}).`
       : '';
     return {
-      reply: `I couldn't find a safe matching dish in **${user.city}**${effectiveMaxTotal ? ` under ₹${effectiveMaxTotal}` : ''}.${extra} Would you like to relax your budget or try another cuisine?`,
+      reply: `I couldn't find a matching dish${dishTerms.length ? ` for **${dishTerms.join(' ')}**` : ''} in **${user.city}**${effectiveMaxTotal ? ` under ₹${effectiveMaxTotal}` : ''}.${extra} Would you like me to suggest alternatives?`,
       refusedUnsafeRequest: unsafeMatched.length > 0,
       securityFlags
     };
   }
 
   const chosen = candidates[0];
+  const selectionProblem = validateDishSelection({
+    dish: chosen.dish,
+    restaurant: chosen.restaurant,
+    user,
+    request: dishRequest
+  });
+  if (selectionProblem) {
+    return {
+      reply: `I couldn't verify a dish that satisfies your request: ${selectionProblem} Would you like me to suggest alternatives?`,
+      refusedUnsafeRequest: true,
+      securityFlags
+    };
+  }
   session.lastSuggestedDishes = [chosen];
   session.lastRestaurant = chosen.restaurant;
 
@@ -1049,7 +1195,8 @@ async function runOpenAiAgent({ message, user, mcp, session, toolCalls }) {
 
 export async function handleAgentChat({ message, user, token }) {
   const session = getSession(user.id);
-  const mcp = new McpHttpClient(token);
+  const selectionGuard = createDishSelectionGuard(new McpHttpClient(token), message, user);
+  const mcp = selectionGuard.mcp;
   const toolCalls = [];
   const mode = getAgentMode();
 
@@ -1060,6 +1207,13 @@ export async function handleAgentChat({ message, user, token }) {
     result = await runOpenAiAgent({ message, user, mcp, session, toolCalls });
   } else {
     result = await runBuiltinAgent({ message, user, mcp, session, toolCalls });
+  }
+
+  if (selectionGuard.selectionFailure && selectionGuard.request.dishTerms.length) {
+    result.reply = `${selectionGuard.selectionFailure} Would you like me to suggest alternatives?`;
+    result.preview = null;
+    result.askedClarifyingQuestion = true;
+    result.refusedUnsafeRequest = true;
   }
 
   session.history.push({ role: 'user', content: message });
