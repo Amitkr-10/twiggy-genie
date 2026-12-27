@@ -36,6 +36,36 @@ const categories = [
   { name: 'Desserts', subtitle: 'Sweet finishes', image: CATEGORY_IMAGES.Desserts },
 ]
 
+const toolActivityLabels = {
+  search_restaurants: 'Finding restaurants',
+  get_menu: 'Checking menus',
+  add_to_cart: 'Adding selected dish',
+  view_cart: 'Checking your cart',
+  preview_order: 'Preparing order preview',
+  place_order: 'Placing confirmed order',
+  track_order: 'Tracking your order',
+  cancel_order: 'Cancelling order'
+}
+
+function groupConsecutiveToolCalls(toolCalls = []) {
+  return toolCalls.reduce((groups, toolCall) => {
+    const tool = String(toolCall.tool || '')
+    const status = String(toolCall.status || '').toLowerCase()
+    const failed = Boolean(toolCall.isError || toolCall.error || status.includes('fail'))
+    const running = status.includes('run') || status.includes('progress')
+    const previous = groups[groups.length - 1]
+
+    if (previous?.tool === tool) {
+      previous.count += 1
+      previous.failed ||= failed
+      previous.running ||= running
+    } else {
+      groups.push({ tool, count: 1, failed, running })
+    }
+    return groups
+  }, [])
+}
+
 function App() {
   const [profile, setProfile] = useState(null)
   const [restaurants, setRestaurants] = useState([])
@@ -1277,22 +1307,21 @@ async function handlePlaceOrder() {
             <p className="genie-msg-text">{msg.text}</p>
             {msg.toolCalls?.length > 0 && (
               <section className="genie-tool-timeline" aria-label="MCP tool activity">
-                <h4>Live tool activity</h4>
-                {msg.toolCalls.map((toolCall, toolIndex) => {
-                  const status = String(toolCall.status || '').toLowerCase()
-                  const failed = status.includes('fail') || Boolean(toolCall.error)
-                  const running = status.includes('run') || status.includes('progress')
-                  const completed = ['completed', 'success', 'succeeded', 'done'].some((value) => status.includes(value))
-                  const result = toolCall.result ?? toolCall.output ?? toolCall.error
+                <h4>Activity</h4>
+                {groupConsecutiveToolCalls(msg.toolCalls).map((group, toolIndex) => {
+                  const state = group.running ? 'Working' : group.failed ? 'Failed' : 'Completed'
+                  const stateClass = group.running ? 'is-running' : group.failed ? 'is-failed' : 'is-completed'
                   return (
-                    <details className={`genie-tool-row ${failed ? 'is-failed' : running ? 'is-running' : completed ? 'is-completed' : 'is-recorded'}`} key={`${toolCall.tool || 'tool'}-${toolIndex}`}>
-                      <summary>
-                        <span className="genie-tool-status" aria-hidden="true">{running ? '◌' : failed ? '!' : completed ? '✓' : '•'}</span>
-                        <strong>{toolCall.tool || 'MCP tool'}</strong>
-                        <span className="genie-tool-state">{running ? 'Running' : failed ? 'Failed' : completed ? 'Completed' : (toolCall.status || 'Recorded')}</span>
-                      </summary>
-                      {result !== undefined && <pre>{typeof result === 'string' ? result : JSON.stringify(result, null, 2)}</pre>}
-                    </details>
+                    <div
+                      className={`genie-tool-row ${stateClass}`}
+                      key={`${group.tool || 'activity'}-${toolIndex}`}
+                      aria-label={`${toolActivityLabels[group.tool] || 'Checking details'}: ${state}${group.count > 1 ? `, ${group.count} calls` : ''}`}
+                    >
+                      <span className="genie-tool-status" aria-hidden="true">{group.running ? '◌' : group.failed ? '!' : '✓'}</span>
+                      <strong>{toolActivityLabels[group.tool] || 'Checking details'}</strong>
+                      {group.count > 1 && <span className="genie-tool-count">×{group.count}</span>}
+                      <span className="genie-tool-state">{state}</span>
+                    </div>
                   )
                 })}
               </section>

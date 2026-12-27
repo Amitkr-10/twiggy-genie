@@ -2406,3 +2406,23 @@
 @media (prefers-reduced-motion: reduce) {
   .order-status-badge, .order-history-item, .quantity-controls button, .genie-input-row button { transition: none; }
 }
+
+.genie-tool-timeline { margin-top: 9px; padding-top: 8px; }
+.genie-tool-timeline h4 { margin-bottom: 5px; }
+.genie-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 31px;
+  margin-top: 4px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.genie-tool-row strong { flex: 1; min-width: 0; color: #38312b; font-size: 11px; font-weight: 650; }
+.genie-tool-status { width: 17px; height: 17px; flex: 0 0 17px; font-size: 10px; }
+.genie-tool-state { font-size: 10px; white-space: nowrap; }
+.genie-tool-count { color: #887b70; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.genie-tool-row.is-completed .genie-tool-state { color: #187b47; }
+.genie-tool-row.is-failed .genie-tool-state { color: #b9322b; }
+.genie-tool-row.is-running .genie-tool-state { color: #c96424; }
