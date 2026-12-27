@@ -2,6 +2,16 @@
 
 AI food-ordering assistant exposed through **MCP (Streamable HTTP)**, backed by a hardened Express + PostgreSQL + Prisma 6.19.3 Commerce API and a React + Vite frontend.
 
+## Demo Access
+
+**Live Application:** https://twiggy-frontend-noco.onrender.com/
+
+**Demo Login:**
+- **Email:** `testuser@example.com`
+- **Password:** `YourStrongPassword123!`
+
+The demo account provides access to restaurant discovery, menu browsing, cart management, Genie AI, and order workflows.
+
 ## What Is Implemented
 
 - **Dataset & Seeding (`dataset/twiggy_genie_v1/`)**: 120 restaurants, 3,000 dishes, 6 cities, and 40 evaluation intents with original IDs preserved (`R001`–`R120`, `D0001`–`D3000`).
@@ -49,7 +59,6 @@ Copy-Item frontend\.env.example frontend\.env -ErrorAction SilentlyContinue
 # Install dependencies (only if node_modules is missing)
 npm install
 npm --prefix frontend install
-
 # Generate Prisma client, apply migrations, and seed 120 restaurants + 3,000 dishes
 npm --workspace backend run prisma:generate
 npm --workspace backend run prisma:migrate -- --name init
