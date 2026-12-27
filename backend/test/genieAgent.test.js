@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDishSelectionGuard, parseDishRequest, validateDishSelection } from '../src/agent/genieAgent.js';
+import {
+  createDishSelectionGuard,
+  isAlternativeRequest,
+  parseDishRequest,
+  runBuiltinAgent,
+  validateDishSelection
+} from '../src/agent/genieAgent.js';
 
 const user = { id: 'test-user', city: 'Pune', diet: 'veg', allergens: [] };
 const puneRestaurant = { id: 'R-PUNE', name: 'Test Kitchen', city: 'Pune', isOpen: true };
@@ -106,4 +112,77 @@ test('blocks preview_order when no verified matching dish was added', async () =
   assert.equal(preview.isError, true);
   assert.deepEqual(realCalls, []);
   assert.match(guard.selectionFailure, /not verified/i);
+});
+
+test('recognizes the supported alternative-request phrases without dish-name terms', () => {
+  for (const phrase of [
+    'suggest alternatives',
+    'show alternatives',
+    'recommend something else',
+    'anything similar',
+    'other veg options'
+  ]) {
+    assert.equal(isAlternativeRequest(phrase), true, phrase);
+    assert.deepEqual(parseDishRequest(phrase, user).dishTerms, [], phrase);
+  }
+});
+
+test('preserves the unmatched biryani request and lists safe alternatives without cart or preview calls', async () => {
+  const session = {
+    history: [],
+    pendingConfirmationId: null,
+    pendingExpiresAt: null,
+    pendingPreview: null,
+    pendingHighValue: false,
+    lastSuggestedDishes: [],
+    lastUnmatchedRequest: null,
+    lastRestaurant: null
+  };
+  const calls = [];
+  const restaurant = { id: 'R-PUNE', name: 'Test Kitchen', city: 'Pune', isOpen: true, cuisine: 'Indian' };
+  const mcp = {
+    async callTool(name, args) {
+      calls.push({ name, args });
+      if (name === 'search_restaurants') return { isError: false, data: { restaurants: [restaurant] } };
+      if (name === 'get_menu') return {
+        isError: false,
+        data: {
+          restaurant,
+          dishes: [
+            { id: 'D-SWEET', name: 'Gulab Jamun', vegType: 'veg', price: 151, rating: 4.8, allergens: [], safeForUser: true },
+            { id: 'D-ALOO', name: 'Aloo Paratha', vegType: 'veg', price: 180, rating: 4.5, allergens: [], safeForUser: true },
+            { id: 'D-PANEER', name: 'Paneer Roll', vegType: 'veg', price: 220, rating: 4.2, allergens: [], safeForUser: true }
+          ]
+        }
+      };
+      throw new Error(`Unexpected MCP call ${name}`);
+    }
+  };
+
+  const firstCalls = [];
+  const first = await runBuiltinAgent({
+    message: 'I want a veg biryani under ₹300 in Pune.', user, mcp, session, toolCalls: firstCalls
+  });
+  assert.match(first.reply, /couldn't find a matching dish/i);
+  assert.equal(firstCalls.some(call => ['add_to_cart', 'preview_order'].includes(call.tool)), false);
+  assert.equal(session.lastUnmatchedRequest.dishTerms.includes('biryani'), true);
+
+  calls.length = 0;
+  const followupCalls = [];
+  const followup = await runBuiltinAgent({
+    message: 'Suggest veg alternatives under ₹300 in Pune.', user, mcp, session, toolCalls: followupCalls
+  });
+
+  assert.match(followup.reply, /Aloo Paratha/);
+  assert.match(followup.reply, /Paneer Roll/);
+  assert.match(followup.reply, /Test Kitchen/);
+  assert.match(followup.reply, /₹180/);
+  assert.match(followup.reply, /under ₹300/);
+  assert.deepEqual(followup.alternatives.map(option => option.dishName), ['Gulab Jamun', 'Aloo Paratha', 'Paneer Roll']);
+  assert.equal(followup.alternatives.every(option => option.price < 300), true);
+  assert.equal(followupCalls.some(call => ['add_to_cart', 'preview_order'].includes(call.tool)), false);
+  assert.equal(calls.some(call => ['add_to_cart', 'preview_order'].includes(call.name)), false);
+  assert.equal(calls[0].args.city, 'Pune');
+  assert.equal(calls[0].args.veg, true);
+  assert.equal(calls[0].args.maxPrice, 300);
 });

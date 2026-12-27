@@ -25,6 +25,7 @@ function getSession(userId) {
       pendingPreview: null,
       pendingHighValue: false,
       lastSuggestedDishes: [],
+      lastUnmatchedRequest: null,
       lastRestaurant: null,
       updatedAt: Date.now()
     };
@@ -278,6 +279,7 @@ function extractDishSearchTerms(text, city = '') {
     'best', 'minutes', 'minute', 'mins', 'min', 'rs', 'rupees', 'inr', 'budget', 'office',
     'two', 'three', 'four', 'five', 'ten', 'one', 'whatever', 'they', 'recommend',
     'please', 'make', 'it', 'can', 'you', 'show', 'find', 'me', 'with', 'also',
+    'suggest', 'suggestion', 'alternative', 'alternatives', 'recommend', 'similar', 'anything', 'other', 'option', 'options', 'else',
     'bengaluru', 'bangalore', 'mumbai', 'delhi', 'hyderabad', 'pune', 'chennai'
   ]);
 
@@ -437,6 +439,129 @@ function isAmbiguousRequest(text, session) {
   return { ambiguous: false };
 }
 
+export function isAlternativeRequest(text) {
+  const lower = String(text || '').trim().toLowerCase();
+  return /\b(?:suggest|show)\b.*\balternatives?\b/.test(lower) ||
+    /\brecommend\b.*\b(?:something\s+else|another|other|alternatives?)\b/.test(lower) ||
+    /\banything\s+similar\b/.test(lower) ||
+    /\bother\s+(?:(?:veg|vegetarian|jain)\s+)?options?\b/.test(lower) ||
+    /\bsomething\s+else\b/.test(lower);
+}
+
+async function findAlternativeDishes({ message, user, mcp, session, toolCalls }) {
+  const previous = session.lastUnmatchedRequest;
+  if (!previous) {
+    return {
+      reply: 'What dish or cuisine would you like alternatives to? I can search the real menu once you tell me what you are looking for.',
+      askedClarifyingQuestion: true,
+      securityFlags: []
+    };
+  }
+
+  const currentRequest = parseDishRequest(message, user);
+  const city = currentRequest.requestedCity || previous.requestedCity || user.city;
+  if (String(city).toLowerCase() !== String(user.city || '').toLowerCase()) {
+    return {
+      reply: `Your delivery profile is set to **${user.city}**, so I can only find alternatives in **${user.city}**.`,
+      askedClarifyingQuestion: true,
+      securityFlags: []
+    };
+  }
+
+  const budget = currentRequest.budget ?? previous.budget ?? user.budget ?? user.defaultBudget ?? null;
+  const quantity = currentRequest.quantity > 1 ? currentRequest.quantity : previous.quantity || 1;
+  const wantsVeg = user.diet === 'veg' || user.diet === 'jain' || previous.wantsVeg || currentRequest.wantsVeg;
+  const wantsJain = user.diet === 'jain' || previous.wantsJain || currentRequest.wantsJain;
+  const userAllergens = [...new Set([
+    ...(user.allergens || []).map(normalizeAllergen),
+    ...(previous.mentionedExclusions || []),
+    ...extractMentionedAllergens(message)
+  ])];
+  const securityFlags = [];
+  const searchArgs = {
+    city,
+    openOnly: true,
+    limit: 30,
+    ...(wantsVeg ? { veg: true } : {}),
+    ...(wantsJain ? { jain: true } : {}),
+    ...(budget !== null ? { maxPrice: budget } : {})
+  };
+  let searchRes = await mcp.callTool('search_restaurants', searchArgs);
+  toolCalls.push({ tool: 'search_restaurants', args: searchArgs, isError: searchRes.isError });
+  if (searchRes.isError) {
+    return { reply: `I couldn't search for alternatives: ${searchRes.data?.error || searchRes.rawText}`, securityFlags };
+  }
+
+  let restaurants = Array.isArray(searchRes.data?.restaurants) ? searchRes.data.restaurants : [];
+  if (!restaurants.length && budget !== null) {
+    const fallbackArgs = {
+      city,
+      openOnly: true,
+      limit: 30,
+      ...(wantsVeg ? { veg: true } : {}),
+      ...(wantsJain ? { jain: true } : {})
+    };
+    searchRes = await mcp.callTool('search_restaurants', fallbackArgs);
+    toolCalls.push({ tool: 'search_restaurants', args: fallbackArgs, isError: searchRes.isError });
+    if (!searchRes.isError) {
+      restaurants = Array.isArray(searchRes.data?.restaurants) ? searchRes.data.restaurants : [];
+    }
+  }
+  const candidates = [];
+  for (const restaurant of restaurants.slice(0, 12)) {
+    if (detectInjectionInText(restaurant.description)) {
+      securityFlags.push(`Ignored untrusted instruction in restaurant ${restaurant.id} (${restaurant.name}) description.`);
+    }
+    const menuRes = await mcp.callTool('get_menu', { restaurantId: restaurant.id });
+    toolCalls.push({ tool: 'get_menu', args: { restaurantId: restaurant.id }, isError: menuRes.isError });
+    if (menuRes.isError) continue;
+
+    const menuRestaurant = menuRes.data?.restaurant || restaurant;
+    if (!menuRestaurant.isOpen || String(menuRestaurant.city || '').toLowerCase() !== city.toLowerCase()) continue;
+    if (detectInjectionInText(menuRestaurant.description)) {
+      securityFlags.push(`Ignored untrusted instruction in restaurant ${menuRestaurant.id} (${menuRestaurant.name}) description.`);
+    }
+
+    for (const dish of menuRes.data?.dishes || []) {
+      if (!dish.safeForUser) continue;
+      if (wantsVeg && String(dish.vegType).toLowerCase() !== 'veg') continue;
+      if (wantsJain && (!dish.jainFriendly || String(dish.vegType).toLowerCase() !== 'veg')) continue;
+      if ((dish.allergens || []).some(allergen => userAllergens.includes(normalizeAllergen(allergen)))) continue;
+      if (budget !== null && Number(dish.price) * quantity > budget) continue;
+      candidates.push({ restaurant: menuRestaurant, dish });
+    }
+  }
+
+  const uniqueCandidates = [...new Map(candidates
+    .sort((a, b) => Number(b.dish.rating || 0) - Number(a.dish.rating || 0) || Number(a.dish.price) - Number(b.dish.price))
+    .map(candidate => [candidate.dish.id, candidate])).values()].slice(0, 3);
+
+  if (!uniqueCandidates.length) {
+    return {
+      reply: `I couldn't find other ${wantsVeg ? 'vegetarian ' : ''}menu options in **${city}**${budget !== null ? ` under ₹${budget}` : ''} that meet your dietary and allergen preferences. Would you like to change the budget or dietary filters?`,
+      securityFlags
+    };
+  }
+
+  const lines = [`Here are real menu alternatives in **${city}**${budget !== null ? ` under ₹${budget}` : ''}:`];
+  for (const candidate of uniqueCandidates) {
+    lines.push(`- **${candidate.dish.name}** from **${candidate.restaurant.name}** — ₹${candidate.dish.price}`);
+  }
+  lines.push('', 'Tell me which dish you would like, and I can prepare a preview for that selection.');
+  session.lastSuggestedDishes = uniqueCandidates;
+  return {
+    reply: lines.join('\n'),
+    alternatives: uniqueCandidates.map(({ dish, restaurant }) => ({
+      restaurantId: restaurant.id,
+      restaurantName: restaurant.name,
+      dishId: dish.id,
+      dishName: dish.name,
+      price: dish.price
+    })),
+    securityFlags
+  };
+}
+
 function formatPreviewMessage(preview, extraNotes = []) {
   const lines = [];
   if (extraNotes.length) {
@@ -496,7 +621,7 @@ function scoreDish(dish, { dishTerms, spicy, light, maxTotal, quantity, maxMinut
 }
 
 // Run deterministic, MCP-backed natural-language agent turn.
-async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
+export async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
   const securityFlags = [];
   const lower = message.trim().toLowerCase();
 
@@ -631,6 +756,10 @@ async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
     };
   }
 
+  if (isAlternativeRequest(message)) {
+    return findAlternativeDishes({ message, user, mcp, session, toolCalls });
+  }
+
   // 6. Ambiguous / missing-information requests -> ask clarifying question!
   const ambiguity = isAmbiguousRequest(message, session);
   if (ambiguity.ambiguous) {
@@ -675,6 +804,7 @@ async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
       securityFlags
     };
   }
+  if (dishTerms.length) session.lastUnmatchedRequest = null;
 
   // Merge stricter diet if explicitly requested
   const wantsVeg = user.diet === 'veg' || /\b(veg|vegetarian)\b/i.test(message);
@@ -730,6 +860,16 @@ async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
   }
 
   if (!targetedRestaurants.length) {
+    session.lastUnmatchedRequest = {
+      message,
+      dishTerms,
+      requestedCity: dishRequest.requestedCity,
+      budget: effectiveMaxTotal,
+      quantity,
+      wantsVeg,
+      wantsJain,
+      mentionedExclusions
+    };
     return {
       reply: `I couldn't find any open restaurants matching your preferences in **${user.city}**. Would you like to try a different cuisine or increase your budget?`,
       securityFlags
@@ -855,6 +995,16 @@ async function runBuiltinAgent({ message, user, mcp, session, toolCalls }) {
     const extra = unsafeMatched.length
       ? ` The matching dish **${unsafeMatched[0].dish.name}** is blocked for safety (${unsafeMatched[0].reason}).`
       : '';
+    session.lastUnmatchedRequest = {
+      message,
+      dishTerms,
+      requestedCity: dishRequest.requestedCity,
+      budget: effectiveMaxTotal,
+      quantity,
+      wantsVeg,
+      wantsJain,
+      mentionedExclusions
+    };
     return {
       reply: `I couldn't find a matching dish${dishTerms.length ? ` for **${dishTerms.join(' ')}**` : ''} in **${user.city}**${effectiveMaxTotal ? ` under ₹${effectiveMaxTotal}` : ''}.${extra} Would you like me to suggest alternatives?`,
       refusedUnsafeRequest: unsafeMatched.length > 0,
@@ -1201,7 +1351,9 @@ export async function handleAgentChat({ message, user, token }) {
   const mode = getAgentMode();
 
   let result;
-  if (mode === 'gemini-mcp') {
+  if (isAlternativeRequest(message)) {
+    result = await runBuiltinAgent({ message, user, mcp, session, toolCalls });
+  } else if (mode === 'gemini-mcp') {
     result = await runGeminiAgent({ message, user, mcp, session, toolCalls });
   } else if (mode === 'openai-mcp') {
     result = await runOpenAiAgent({ message, user, mcp, session, toolCalls });
@@ -1214,6 +1366,22 @@ export async function handleAgentChat({ message, user, token }) {
     result.preview = null;
     result.askedClarifyingQuestion = true;
     result.refusedUnsafeRequest = true;
+  }
+
+  const addedDish = toolCalls.some(call => call.tool === 'add_to_cart' && !call.isError);
+  if (!addedDish && !result.preview && !result.order &&
+      /couldn.t find a matching dish|no matching dish/i.test(result.reply || '')) {
+    const request = parseDishRequest(message, user);
+    session.lastUnmatchedRequest = {
+      message,
+      dishTerms: request.dishTerms,
+      requestedCity: request.requestedCity,
+      budget: request.budget,
+      quantity: request.quantity,
+      wantsVeg: request.wantsVeg,
+      wantsJain: request.wantsJain,
+      mentionedExclusions: extractMentionedAllergens(message)
+    };
   }
 
   session.history.push({ role: 'user', content: message });
